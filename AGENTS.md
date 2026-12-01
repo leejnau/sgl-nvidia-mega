@@ -354,9 +354,9 @@ python -m pytest test/unit -v -rfE
   performance comparison on eight B300 GPUs: TP8, five-proposal/q6 DSpark,
   stock draft execution, DCP off, and the existing `sm148` opt-in. Its normal
   CI route requires SGLang's per-model runner mapping (#51429) and hybrid
-  verification views (#51977) on `main`. Adding a model that fits a reviewed
-  mapping needs no workflow change; adding a runner mapping does. Explicitly
-  requesting an unavailable configuration must fail, not count as coverage.
+  verification runtime repair (#51977) on `main`. Adding a model that fits a
+  reviewed mapping needs no workflow change; adding a runner mapping does.
+  Explicitly requesting an unavailable configuration must fail, not count as coverage.
 - Each supported model and hardware setup needs:
   - **an accuracy test** against native SGLang with the megakernel off, on the
     same SGLang SHA and evaluation set, ending in a comparison verdict rather
