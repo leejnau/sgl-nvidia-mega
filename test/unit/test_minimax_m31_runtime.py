@@ -754,20 +754,26 @@ class TestModelChecks(CustomTestCase):
             )
 
 
+def _kernel_directories():
+    """Each kernel directory's MegaAttention and MoE modules: sm103/'s (GB300), sm107/'s
+    (Rubin)."""
+    from sgl_nvidia_mega.minimax_m31.sm103.attention import mega_attention as ma103
+    from sgl_nvidia_mega.minimax_m31.sm103.moe import token_parallel as tp103
+    from sgl_nvidia_mega.minimax_m31.sm107.attention import mega_attention as ma107
+    from sgl_nvidia_mega.minimax_m31.sm107.moe import token_parallel as tp107
+
+    return ((ma103, tp103), (ma107, tp107))
+
+
 class TestKernelDirectoryCalls(CustomTestCase):
-    """Slot mega's build calls bind against each kernel directory's signatures: at one
-    request's rows both sm103/'s (GB300, no sixteen-row builds) and sm107/'s, at two
-    requests' rows sm107/'s."""
+    """Slot mega's build calls bind against each kernel directory's signatures, at every
+    width the directory declares it builds: one request's rows in sm103/ (GB300, no
+    sixteen-row builds), one and two requests' rows in sm107/."""
 
     @staticmethod
     def _directories():
-        from sgl_nvidia_mega.minimax_m31 import ROWS as rows
-        from sgl_nvidia_mega.minimax_m31.sm103.attention import mega_attention as ma103
-        from sgl_nvidia_mega.minimax_m31.sm103.moe import token_parallel as tp103
-        from sgl_nvidia_mega.minimax_m31.sm107.attention import mega_attention as ma107
-        from sgl_nvidia_mega.minimax_m31.sm107.moe import token_parallel as tp107
-
-        return ((ma103, tp103, (rows,)), (ma107, tp107, (rows, 2 * rows)))
+        # the widths MegaAttention declares (TestSixteenRowGate checks the MoE's match)
+        return [(ma, tp, tuple(ma.BUILD_ROWS)) for ma, tp in _kernel_directories()]
 
     @staticmethod
     def _bound(function):
@@ -841,9 +847,11 @@ class TestSixteenRowGate(CustomTestCase):
             )
             return attention, moe
 
-        # the SM103 modules have no sixteen-row build: no CUDA query at all
+        # modules without a sixteen-row build: no CUDA query at all
         self.assertRegex(
-            self._reason(SimpleNamespace(), SimpleNamespace(), None),
+            self._reason(
+                SimpleNamespace(BUILD_ROWS=(8,)), SimpleNamespace(ROWS=(8,)), None
+            ),
             r"kernel directory \w+ has no 16-row build",
         )
         self.assertIsNone(self._reason(*modules(100, 120), 150))
@@ -855,6 +863,27 @@ class TestSixteenRowGate(CustomTestCase):
         self.assertEqual(
             self._reason(*modules(130, 120), 125),
             "the 16-row grids take 130 SMs, the GPU has 125",
+        )
+
+    def test_the_kernel_directories_declare_their_builds(self):
+        """The gate on the real modules: a declaration renamed or dropped fails here (and
+        stops the server at startup), rather than reading as no sixteen-row build."""
+        from sgl_nvidia_mega.minimax_m31 import ROWS as rows
+
+        (ma103, tp103), (ma107, tp107) = _kernel_directories()
+        self.assertEqual(tuple(ma103.BUILD_ROWS), (rows,))
+        self.assertEqual(tuple(tp103.ROWS), (rows,))
+        self.assertEqual(tuple(ma107.BUILD_ROWS), (rows, 2 * rows))
+        self.assertEqual(tuple(tp107.ROWS), (rows, 2 * rows))
+        self.assertRegex(
+            self._reason(ma103, tp103, None),
+            r"kernel directory \w+ has no 16-row build",
+        )
+        need = max(ma107.SIXTEEN_ROW_BASE_GRID, tp107.Layout(2 * rows).grid)
+        self.assertIsNone(self._reason(ma107, tp107, need))
+        self.assertEqual(
+            self._reason(ma107, tp107, need - 1),
+            f"the 16-row grids take {need} SMs, the GPU has {need - 1}",
         )
 
     def test_the_sixteen_row_attention_takes_every_sm(self):

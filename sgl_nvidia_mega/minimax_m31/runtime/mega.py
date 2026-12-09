@@ -176,15 +176,13 @@ class _Width:
 
 def sixteen_row_reason(device=None) -> str | None:
     """Why slot mega16 cannot serve two requests' sixteen rows on ``device`` (default:
-    the current one; None: it can). Only a kernel directory with the sixteen-row builds
-    of MegaAttention and the MoE has them (sm107/), and their persistent grids need that
-    many SMs resident."""
+    the current one; None: it can). Every kernel directory declares the rows it builds
+    (MegaAttention's ``BUILD_ROWS``, the MoE's ``ROWS``); only sm107/'s include sixteen,
+    and their persistent grids need that many SMs resident."""
     from sgl_nvidia_mega.minimax_m31 import kernels
 
     rows = 2 * ROWS
-    if rows not in getattr(
-        mega_attention, "BUILD_ROWS", (ROWS,)
-    ) or rows not in getattr(tp_moe, "ROWS", (ROWS,)):
+    if rows not in mega_attention.BUILD_ROWS or rows not in tp_moe.ROWS:
         return f"kernel directory {kernels.directory()} has no {rows}-row build"
     if device is None:
         device = torch.device("cuda", torch.cuda.current_device())
