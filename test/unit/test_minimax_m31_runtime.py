@@ -4,8 +4,7 @@
 stock executor's step against SGLang's own forward (MiniMaxM3SparseForConditionalGeneration,
 MiniMaxM3Model and MiniMaxM3DecoderLayer forwards over recording fakes), the parity
 switch, the per-width slot plan, the slot list, and the build: slot mega at one
-request, moe_nofill and moe_swap at 2-16, the ranks' agreement on the plan and the
-refusal of a requested slot that serves no width."""
+request, the stock executor at 2-16 and the ranks' agreement on the plan."""
 
 import contextlib
 import unittest
@@ -24,8 +23,6 @@ from sgl_nvidia_mega.minimax_m31 import moe as m31_moe  # noqa: E402
 from sgl_nvidia_mega.minimax_m31 import plan as m31_plan  # noqa: E402
 from sgl_nvidia_mega.minimax_m31 import runtime as m31_runtime  # noqa: E402
 from sgl_nvidia_mega.minimax_m31 import spec as m31_spec  # noqa: E402
-from sgl_nvidia_mega.minimax_m31.moe import moe_nofill as mn  # noqa: E402
-from sgl_nvidia_mega.minimax_m31.moe import moe_swap  # noqa: E402
 from sgl_nvidia_mega.minimax_m31.runtime import agree as m31_agree  # noqa: E402
 from sgl_nvidia_mega.minimax_m31.runtime import executor as m31_executor  # noqa: E402
 from sgl_nvidia_mega.minimax_m31.runtime import parity as m31_parity  # noqa: E402
@@ -33,7 +30,6 @@ from sgl_nvidia_mega.minimax_m31.runtime import parity as m31_parity  # noqa: E4
 VERIFY_WIDTHS = tuple(range(8, 129, 8))
 STOCK = m31_plan.Slots()
 MEGA = m31_plan.Slots(mega=True)
-NOFILL_SWAP = m31_plan.Slots(moe_nofill=True, moe_swap=True)
 
 
 class _Mode:
@@ -93,24 +89,16 @@ class TestPlan(CustomTestCase):
 
 
 class TestSlotPlan(CustomTestCase):
-    """plan.slots per width: mega at one request only; moe_nofill / moe_swap at their builds' widths where mega does not take the
-    step."""
+    """plan.slots per width: mega at one request only; SGLang's step code (stock) at
+    every other width."""
 
     def test_the_plan_by_width(self):
-        every = frozenset(VERIFY_WIDTHS)
         self.assertEqual(m31_plan.served_widths((6, 8, 12, 16, 136)), (8, 16))
-        facts = m31_plan.Facts(mega=frozenset({8}), moe_nofill=every, moe_swap=every)
-        plan = m31_plan.plan(VERIFY_WIDTHS, facts)
+        plan = m31_plan.plan(VERIFY_WIDTHS, m31_plan.Facts(mega=frozenset({8})))
         self.assertEqual(plan[8], MEGA)
-        self.assertTrue(all(plan[w] == NOFILL_SWAP for w in VERIFY_WIDTHS[1:]))
-        self.assertEqual(
-            m31_plan.describe(plan), "8: mega; 16-128: moe_nofill, moe_swap"
-        )
-        # without mega the MoE slots serve 8 rows too; no slot is SGLang's step code
-        moe = m31_plan.plan(
-            VERIFY_WIDTHS, m31_plan.Facts(moe_nofill=every, moe_swap=every)
-        )
-        self.assertEqual(m31_plan.describe(moe), "8-128: moe_nofill, moe_swap")
+        self.assertTrue(all(plan[w] == STOCK for w in VERIFY_WIDTHS[1:]))
+        self.assertEqual(m31_plan.describe(plan), "8: mega; 16-128: stock")
+        # no slot is SGLang's step code
         stock = m31_plan.plan(VERIFY_WIDTHS, m31_plan.Facts())
         self.assertEqual(m31_plan.describe(stock), "8-128: stock")
 
@@ -120,21 +108,12 @@ class TestSlotPlan(CustomTestCase):
         self.assertEqual(
             [w for w in VERIFY_WIDTHS if m31_plan.slots(w, facts).mega], [8]
         )
-        # moe_swap only where moe_nofill serves
-        facts = m31_plan.Facts(
-            moe_nofill=frozenset({16, 24}), moe_swap=frozenset(VERIFY_WIDTHS)
-        )
-        self.assertEqual(
-            [w for w in VERIFY_WIDTHS if m31_plan.slots(w, facts).moe_swap], [16, 24]
-        )
         for rows in (0, 4, 12, 136):
             with self.assertRaises(ValueError):
                 m31_plan.slots(rows, facts)
-        # a gap between runs of the same slots
-        plan = m31_plan.plan((8, 16, 32), m31_plan.Facts(moe_nofill=frozenset({8, 32})))
-        self.assertEqual(
-            m31_plan.describe(plan), "8: moe_nofill; 16: stock; 32: moe_nofill"
-        )
+        # a gap between built widths
+        plan = m31_plan.plan((8, 16, 32), facts)
+        self.assertEqual(m31_plan.describe(plan), "8: mega; 16: stock; 32: stock")
 
 
 class TestSlotList(CustomTestCase):
@@ -144,13 +123,13 @@ class TestSlotList(CustomTestCase):
 
     def test_the_list_and_its_two_specs(self):
         env = m31_runtime.SLOTS_ENV
-        shipped = frozenset({"mega", "moe_nofill", "moe_swap", "markov"})
+        shipped = frozenset({"mega", "markov"})
         self.assertEqual(m31_runtime.requested_slots({}), shipped)
         self.assertEqual(m31_runtime.requested_slots({env: ""}), frozenset())
         self.assertEqual(m31_runtime.requested_slots({env: " , "}), frozenset())
-        listed = m31_runtime.requested_slots({env: "moe_nofill, moe_swap,markov,"})
+        listed = m31_runtime.requested_slots({env: " mega,markov,"})
         # the target's plan takes its slots, the draft spec the draft's
-        self.assertEqual(m31_runtime.target_slots(listed), {"moe_nofill", "moe_swap"})
+        self.assertEqual(m31_runtime.target_slots(listed), {"mega"})
         self.assertEqual(m31_runtime.draft_slots(listed), {"markov"})
         # every slot ships: a new kernel runs by default
         self.assertFalse(hasattr(m31_runtime, "OPT_IN_SLOTS"))
@@ -165,8 +144,8 @@ class TestSlotList(CustomTestCase):
         shipped = m31_spec._numerics(frozenset(m31_runtime.SHIPPED_SLOTS))
         self.assertEqual(shipped.kind, NumericsKind.TOLERANCE)
         self.assertEqual(dict(shipped.tolerances), m31_spec.MEGA_TOLERANCES)
-        # the MoE slots are bitwise; a draft slot does not change the target's steps
-        for slots in ({"moe_nofill", "moe_swap", "markov"}, {"moe_nofill"}, set()):
+        # the stock executor is bitwise; a draft slot does not change the target's steps
+        for slots in ({"markov"}, set()):
             self.assertEqual(
                 m31_spec._numerics(frozenset(slots)).kind, NumericsKind.BITWISE
             )
@@ -398,8 +377,9 @@ class TestStockStep(CustomTestCase):
         calls = self._compare(32)
         self.assertEqual(calls[-1], ("logits", list(range(3, 35)), "lm_head", None))
 
-    def test_the_moe_step_takes_the_widths_slots(self):
-        """A width planned for moe_nofill / moe_swap reaches moe.step with them."""
+    def test_every_ffn_goes_through_moe_step_with_the_widths_slots(self):
+        """Each layer's FFN, dense or MoE, runs through moe.step with the width's
+        slots."""
         rows = 16
         trace = _Trace()
         lm = _fake_lm(trace)
@@ -410,7 +390,7 @@ class TestStockStep(CustomTestCase):
             return layer.mlp(x, forward_batch=st.fb)
 
         built = m31_executor.MegakernelDecode(
-            lm, widths=(rows,), plan={rows: NOFILL_SWAP}, bound={}
+            lm, widths=(rows,), plan={rows: STOCK}, bound={}
         )
         with _patched_runtime(trace), patch.object(m31_moe, "step", step):
             built._forward(
@@ -419,8 +399,8 @@ class TestStockStep(CustomTestCase):
                 torch.arange(rows),
                 _fb(rows),
             )
-        self.assertEqual(len(seen), 5)
-        self.assertTrue(all(s is NOFILL_SWAP for _, s in seen))
+        self.assertEqual([sparse for sparse, _ in seen], [False] * 2 + [True] * 3)
+        self.assertTrue(all(s is STOCK for _, s in seen))
 
 
 class TestParity(CustomTestCase):
@@ -488,16 +468,13 @@ class TestParity(CustomTestCase):
 
 
 @contextlib.contextmanager
-def _builds(slots, *, moe=None, swap=None, agree=None, mega=None):
-    """``runtime.build`` with ``slots`` requested, moe_nofill's build returning ``moe``
-    and moe_swap's ``swap``, slot mega's step ``mega`` and the ranks' agreement
-    ``agree`` (one rank: nothing to disagree with)."""
+def _builds(slots, *, agree=None, mega=None):
+    """``runtime.build`` with ``slots`` requested, slot mega's step ``mega`` and the
+    ranks' agreement ``agree`` (one rank: nothing to disagree with)."""
     from sgl_nvidia_mega.minimax_m31.runtime import mega as m31_mega
 
     with (
         patch.object(m31_runtime, "SLOTS", frozenset(slots)),
-        patch.object(m31_moe, "build", return_value=moe),
-        patch.object(moe_swap, "build", return_value=swap),
         patch.object(m31_agree, "agree_tp", agree or (lambda value, what: None)),
         patch.object(m31_mega, "MegaStep", mega or Mock()),
     ):
@@ -511,22 +488,16 @@ class TestBuild(CustomTestCase):
     def test_the_default_plan(self):
         mega = Mock()
         mega.return_value.summary.return_value = "MegaAttention"
-        nofill = mn.Bound(widths=VERIFY_WIDTHS)
-        swap = moe_swap.Bound(widths=VERIFY_WIDTHS)
         # SGLang may ask for wider steps than the megakernel covers
         ctx = SimpleNamespace(widths=tuple(range(8, 257, 8)))
-        with _builds(m31_runtime.SHIPPED_SLOTS, moe=nofill, swap=swap, mega=mega):
+        with _builds(m31_runtime.SHIPPED_SLOTS, mega=mega):
             built = m31_runtime.build("model", "hf", ctx)
         mega.assert_called_once_with("model", "hf", ctx)
         self.assertIs(built.mega, mega.return_value)
         self.assertEqual(built.widths, VERIFY_WIDTHS)
         self.assertEqual(built.slot_plan[8], MEGA)
-        self.assertTrue(
-            all(built.slot_plan[w] == NOFILL_SWAP for w in VERIFY_WIDTHS[1:])
-        )
-        self.assertIn(
-            "slots by width 8: mega; 16-128: moe_nofill, moe_swap", built.summary()
-        )
+        self.assertTrue(all(built.slot_plan[w] == STOCK for w in VERIFY_WIDTHS[1:]))
+        self.assertIn("slots by width 8: mega; 16-128: stock", built.summary())
         self.assertIn("mega: MegaAttention", built.summary())
         # the built object SGLang reads (BuiltMegakernel)
         for name in (
@@ -541,13 +512,11 @@ class TestBuild(CustomTestCase):
 
     def test_no_mega_no_routed_expert_copy(self):
         mega = Mock()
-        nofill = mn.Bound(widths=VERIFY_WIDTHS)
-        swap = moe_swap.Bound(widths=VERIFY_WIDTHS)
-        with _builds({"moe_nofill", "moe_swap"}, moe=nofill, swap=swap, mega=mega):
+        with _builds(set(), mega=mega):
             built = m31_runtime.build("model", "hf", VERIFY)
         mega.assert_not_called()
         self.assertIsNone(built.mega)
-        self.assertEqual(built.slot_plan[8], NOFILL_SWAP)
+        self.assertEqual(built.slot_plan[8], STOCK)
 
     def test_mega_needs_one_requests_width(self):
         ctx = SimpleNamespace(widths=(16, 24))
@@ -568,14 +537,9 @@ class TestBuild(CustomTestCase):
             m31_runtime.build("model", "hf", SimpleNamespace(widths=(6, 12)))
 
     def test_one_request_server_with_the_default_slots(self):
-        """--cuda-graph-max-bs-decode 1: mega takes the only width; moe_nofill built
-        there is not a failed build."""
+        """--cuda-graph-max-bs-decode 1: mega takes the only width."""
         ctx = SimpleNamespace(widths=(8,))
-        with _builds(
-            m31_runtime.SHIPPED_SLOTS,
-            moe=mn.Bound(widths=(8,)),
-            swap=moe_swap.Bound(widths=(8,)),
-        ):
+        with _builds(m31_runtime.SHIPPED_SLOTS):
             built = m31_runtime.build("model", "hf", ctx)
         self.assertEqual(built.slot_plan, {8: MEGA})
 
@@ -583,48 +547,21 @@ class TestBuild(CustomTestCase):
         agreed = []
         with _builds(
             m31_runtime.SHIPPED_SLOTS,
-            moe=mn.Bound(widths=VERIFY_WIDTHS),
-            swap=moe_swap.Bound(widths=VERIFY_WIDTHS),
             agree=lambda value, what: agreed.append((value, what)),
         ):
             m31_runtime.build("model", "hf", VERIFY)
         ((facts, what),) = agreed
         self.assertEqual(what, "slot plans (widths per slot)")
-        self.assertEqual(
-            facts,
-            m31_plan.Facts(
-                mega=frozenset({8}),
-                moe_nofill=frozenset(VERIFY_WIDTHS),
-                moe_swap=frozenset(VERIFY_WIDTHS),
-            ),
-        )
+        self.assertEqual(facts, m31_plan.Facts(mega=frozenset({8})))
 
         def disagree(value, what):
             raise RuntimeError(f"the ranks' {what} differ")
 
         with (
-            _builds({"moe_nofill"}, moe=mn.Bound(widths=VERIFY_WIDTHS), agree=disagree),
+            _builds({"mega"}, agree=disagree),
             self.assertRaisesRegex(RuntimeError, "slot plans"),
         ):
             m31_runtime.build("model", "hf", VERIFY)
-
-    def test_a_requested_slot_that_serves_no_width_refuses(self):
-        nofill = mn.Bound(reason="rank 1: layer 3: the module has forward hooks")
-        with (
-            _builds(
-                {"moe_nofill", "moe_swap"},
-                moe=nofill,
-                swap=moe_swap.Bound(reason="slot moe_nofill serves no width"),
-            ),
-            self.assertRaises(RuntimeError) as caught,
-        ):
-            m31_runtime.build("model", "hf", VERIFY)
-        self.assertEqual(
-            str(caught.exception),
-            "NVIDIA megakernel: requested slots ['moe_nofill', 'moe_swap'] serve no "
-            f"width of {list(VERIFY_WIDTHS)} (mega: not requested; moe_nofill: "
-            f"{nofill.reason}; moe_swap: slot moe_nofill serves no width)",
-        )
 
 
 class TestModelChecks(CustomTestCase):

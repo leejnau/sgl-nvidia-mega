@@ -21,17 +21,14 @@ from sglang.srt.environ import envs
 from sglang.srt.model_executor import cuda_graph_config
 
 from sgl_nvidia_mega.minimax_m31 import HF_CONFIG, MAX_REQUESTS, draft, draft_step
-from sgl_nvidia_mega.minimax_m31 import moe as m31_moe
 from sgl_nvidia_mega.minimax_m31 import runtime as m31_runtime
 from sgl_nvidia_mega.minimax_m31 import sampler
 from sgl_nvidia_mega.minimax_m31 import spec as m31_spec
-from sgl_nvidia_mega.minimax_m31.moe import moe_nofill as mn
-from sgl_nvidia_mega.minimax_m31.moe import moe_swap
 from sgl_nvidia_mega.minimax_m31.runtime import agree as m31_agree
 from sgl_nvidia_mega.minimax_m31.runtime import executor as m31_executor
 from sgl_nvidia_mega.minimax_m31.sm103 import nvcc
 
-TARGET_SLOTS = frozenset({"mega", "moe_nofill", "moe_swap"})
+TARGET_SLOTS = frozenset({"mega"})
 VERIFY_WIDTHS = tuple(range(8, 129, 8))
 
 
@@ -50,15 +47,11 @@ def test_the_draft_slots_state_their_tolerances_in_the_draft_spec():
 
 
 def _build(slots, off=""):
-    """``runtime.build`` on the verify widths with ``slots`` requested and every slot's
-    build serving them; ``off``: why the server has no folded proposal."""
-    served = mn.Bound(widths=VERIFY_WIDTHS)
-    swap = moe_swap.Bound(widths=VERIFY_WIDTHS)
+    """``runtime.build`` on the verify widths with ``slots`` requested; ``off``: why
+    the server has no folded proposal."""
     ctx = SimpleNamespace(widths=VERIFY_WIDTHS)
     with (
         patch.object(m31_runtime, "SLOTS", frozenset(slots)),
-        patch.object(m31_moe, "build", return_value=served),
-        patch.object(moe_swap, "build", return_value=swap),
         patch.object(m31_agree, "agree_tp", lambda value, what: None),
         patch.object(draft, "proposal_off_reason", return_value=off),
     ):
@@ -69,21 +62,21 @@ def test_the_targets_summary_names_the_draft_slots_and_arms_the_check():
     """The draft's slots are no slot of the target's plan (a requested one serves none
     of its widths, which is no refusal); its summary names them and its executor checks
     that the draft engaged them."""
-    built = _build({"moe_nofill", "moe_swap", "markov"})
+    built = _build({"markov"})
     assert built.summary().endswith(
-        "slots by width 8-128: moe_nofill, moe_swap; draft slots ['markov'], built "
-        "by the DSpark draft's spec"
+        "slots by width 8-128: stock; draft slots ['markov'], built by the DSpark "
+        "draft's spec"
     )
     assert isinstance(built._draft_check, draft.EngagementCheck)
     assert built._draft_check.slots == ["markov"]
     # the target itself offers no sampler
     assert built.draft_sampler is None
-    stock = _build({"moe_nofill", "moe_swap"})
+    stock = _build(set())
     assert "draft slots" not in stock.summary()
     assert stock._draft_check is None
     # an eager test server has no folded proposal for the slots to replace
     off = "decode CUDA graphs are disabled"
-    eager = _build({"moe_nofill", "moe_swap", "markov"}, off=off)
+    eager = _build({"markov"}, off=off)
     assert f"draft slots ['markov'] not engaged: {off}" in eager.summary()
     assert eager._draft_check is None
 

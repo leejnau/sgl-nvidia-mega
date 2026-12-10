@@ -9,10 +9,9 @@ directory picked by ``kernels`` from the GPU.
 
 At one request (8 rows) slot ``mega`` runs every MoE layer on MegaAttention and the
 token-parallel MoE (operands from ``weights``). At 2-16 requests (16-128 rows) the
-step runs SGLang's own modules in SGLang's order (``attention``, ``boundary``,
-``logits``) with the bitwise MoE slots ``moe_nofill`` and ``moe_swap`` (``moe``). The
-draft's slot ``markov`` offers SGLang's folded proposal the draft sampler at 1-16
-requests."""
+step runs SGLang's own modules in SGLang's order (``attention``, ``boundary``, ``moe``,
+``logits``), bit for bit SGLang's forward. The draft's slot ``markov`` offers SGLang's
+folded proposal the draft sampler at 1-16 requests."""
 
 # Fixed by the kernels; per TP4 rank unless noted
 TP = 4

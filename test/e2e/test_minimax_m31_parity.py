@@ -6,7 +6,7 @@ GB300, TP4, DSpark: each covered step against SGLang's forward on the same step.
 With SGLANG_NVIDIA_MEGAKERNEL_PARITY=1 (test only) and eager decode steps, the server
 runs SGLang's forward and then the megakernel's on every covered step and logs their
 difference: the 8-row steps (slot mega) and the draft blocks within the tolerances the
-specs declare, the 16-128-row steps (slots moe_nofill and moe_swap) bitwise.
+specs declare, the 16-128-row steps (the stock executor) bitwise.
 
 It supplements the task accuracy test, test_minimax_m31_acc.py, and does not replace
 it: this file compares single steps on one launch, with the parity switch and without

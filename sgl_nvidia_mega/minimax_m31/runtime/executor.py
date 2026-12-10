@@ -21,13 +21,12 @@ switch). ``MegakernelDecode.forward`` takes and returns what
   2. per layer, under the expert-distribution recorder:
      ``x = boundary.attn_input(layer, x, st, captured)``,
      ``x = attention.step(layer, x, st)``, ``x = boundary.ffn_input(layer, x, st)``,
-     then inside ``layer.ffn_boundary.exit`` ``x = moe.step(layer, x, st)`` (slots
-     moe_nofill and moe_swap) and ``x = ffn_exit.finish(x)``;
+     then inside ``layer.ffn_boundary.exit`` ``x = moe.step(layer, x, st)`` and
+     ``x = ffn_exit.finish(x)``;
   3. ``boundary.final`` (the final norm and the last DSpark capture),
      ``logits.logits``.
 
-  With every slot off this is SGLang's forward call for call, so bit for bit;
-  moe_nofill and moe_swap keep it so (their kernels and arguments are SGLang's).
+  This is SGLang's forward call for call, so bit for bit.
   ``SGLANG_MIRRORS`` pins the SGLang code the executor follows.
 
 ``SGLANG_NVIDIA_MEGAKERNEL_PARITY`` (test only, eager covered steps) runs SGLang's own

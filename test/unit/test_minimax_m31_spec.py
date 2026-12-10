@@ -171,17 +171,9 @@ def _toolchain(slots, missing=()):
     [
         ({"mega"}, ("cuda.bindings",), ["needs the CUDA Python bindings"]),
         ({"markov"}, ("triton",), ["slot markov needs Triton"]),
-        (
-            {"moe_nofill"},
-            ("flashinfer", "cutlass"),
-            [
-                "slot moe_nofill needs FlashInfer",
-                "slot moe_nofill needs CuTe DSL (nvidia-cutlass-dsl)",
-            ],
-        ),
         # what a slot does not launch through is not asked of the machine
         ({"mega", "markov"}, ("flashinfer", "cutlass"), []),
-        ({"moe_nofill", "moe_swap"}, ("cuda.bindings", "triton"), []),
+        (set(), ("cuda.bindings", "triton"), []),
     ],
 )
 def test_each_slot_names_the_toolchain_it_misses(slots, missing, want):
@@ -190,13 +182,13 @@ def test_each_slot_names_the_toolchain_it_misses(slots, missing, want):
 
 def test_only_slot_mega_asks_for_the_nvcc_floor():
     """Slot markov builds with any nvcc; the toolkit floor (QMUL4 on SM103, sm_107a
-    on SM107) is slot mega's; the MoE slots build nothing."""
+    on SM107) is slot mega's; SGLang's step code builds nothing."""
     for slots, floor in (
         ({"mega", "markov"}, kernels.toolkit_floor()),
         ({"markov"}, None),
     ):
         _toolchain(slots)[1].assert_called_once_with(floor)
-    _toolchain({"moe_nofill", "moe_swap"})[1].assert_not_called()
+    _toolchain(set())[1].assert_not_called()
 
 
 def test_a_default_rope_type_and_a_serial_scheduler_are_accepted():
@@ -222,7 +214,7 @@ def test_the_attention_scales_are_tiled_128x4():
     "slots, want",
     [
         ({"hop_mxfp8"}, "unknown slot 'hop_mxfp8'"),
-        ({"moe_swap"}, "slot 'moe_swap' needs slot 'moe_nofill'"),
+        ({"moe_nofill"}, "unknown slot 'moe_nofill'"),
     ],
 )
 def test_a_slot_list_refusal_names_it(slots, want):
@@ -250,7 +242,7 @@ def test_slot_megas_checks_apply_only_with_it():
     off = {"SGLANG_FORCE_COARSE_WAR_BARRIER": False}
     assert "SGLANG_FORCE_COARSE_WAR_BARRIER=1" in _refusal(env=off)
     assert "config.hidden_size 4096" in _refusal(text=dict(hidden_size=4096))
-    with patch.object(spec, "SLOTS", frozenset({"moe_nofill", "moe_swap"})):
+    with patch.object(spec, "SLOTS", frozenset({"markov"})):
         assert _refusal(env=off) == ""
         assert _refusal(text=dict(hidden_size=4096)) == ""
         # the checks of every slot list still apply

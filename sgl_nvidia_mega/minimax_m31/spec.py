@@ -3,23 +3,20 @@
 """The MiniMax-M3.1 megakernel's spec: the setups it serves and its build.
 
 One spec serves DSpark verify steps of 1-16 requests (8 rows a request, 8-128 rows) in
-one server: slot mega at one request, SGLang's step code with the bitwise MoE slots
-moe_nofill and moe_swap at 2-16 (``plan``, ``runtime``). SGLang checks the
-requirements at argument resolution and the model at load
-(``sglang.kernels.plugin_kernels.nvidia``); an unsupported setup stops the server on
-every rank, listing every reason. The checks of slot mega's kernels (their toolchain,
-the config fields they are built for, the context their page tables hold, the
-persistent grid's residency) apply while it is requested; so do those of the DSpark
-draft's slot markov (``draft_config_reasons``), which the draft
-spec builds (``draft``). This module stays light: SGLang imports it in the launcher.
+one server: slot mega at one request, SGLang's step code at 2-16 (``plan``,
+``runtime``). SGLang checks the requirements at argument resolution and the model at
+load (``sglang.kernels.plugin_kernels.nvidia``); an unsupported setup stops the server
+on every rank, listing every reason. The checks of slot mega's kernels (their toolchain,
+the config fields they are built for, the context their page tables hold, the persistent
+grid's residency) apply while it is requested; so do those of the DSpark draft's slot
+markov (``draft_config_reasons``), which the draft spec builds (``draft``). This module
+stays light: SGLang imports it in the launcher.
 """
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import os
-from pathlib import Path
 
 from sglang.kernels.plugin_kernels.nvidia.spec import (
     Feature,
@@ -40,7 +37,6 @@ from sgl_nvidia_mega.minimax_m31 import (
     TP,
 )
 from sgl_nvidia_mega.minimax_m31.runtime import (
-    BITWISE_SLOTS,
     SLOTS,
     draft_slots,
     slot_reasons,
@@ -161,12 +157,11 @@ MEGA_TOLERANCES = {
 
 def _numerics(slots: frozenset = SLOTS) -> Numerics:
     """TOLERANCE with slot mega (its steps' tolerances above), else BITWISE: the stock
-    executor runs SGLang's modules in SGLang's order, and the other slots
-    (runtime.BITWISE_SLOTS) run SGLang's kernels with SGLang's arguments. These are the
-    target's verify steps against SGLang's on the same inputs; the DSpark draft's slots
-    change the draft tokens those steps verify, and state their tolerances in the draft
-    spec's numerics (draft.NUMERICS)."""
-    if target_slots(slots) <= BITWISE_SLOTS:
+    executor runs SGLang's modules in SGLang's order. These are the target's verify
+    steps against SGLang's on the same inputs; the DSpark draft's slots change the
+    draft tokens those steps verify, and state their tolerances in the draft spec's
+    numerics (draft.NUMERICS)."""
+    if not target_slots(slots):
         return Numerics(kind=NumericsKind.BITWISE)
     return Numerics(kind=NumericsKind.TOLERANCE, tolerances=MEGA_TOLERANCES)
 
@@ -194,8 +189,7 @@ def _has_module(name: str) -> bool:
 def toolchain_reasons(slots: frozenset = SLOTS) -> list[str]:
     """The requested slots' toolchains, by import spec only: slot mega's kernels build
     with the CUDA Python bindings and nvcc 13.4 or newer (13.5 on SM107); slot markov's
-    chain with the bindings and any nvcc, its noise kernel with Triton; slot moe_nofill
-    launches FlashInfer's CuTe-DSL quantize (FlashInfer, CuTe DSL)."""
+    chain with the bindings and any nvcc, its noise kernel with Triton."""
     reasons = []
     if slots & {"mega", "markov"}:
         if not _has_module("cuda.bindings"):
@@ -209,65 +203,7 @@ def toolchain_reasons(slots: frozenset = SLOTS) -> list[str]:
             reasons += [reason] if reason else []
     if "markov" in slots and not _has_module("triton"):
         reasons.append("slot markov needs Triton")
-    if "moe_nofill" in slots:
-        reasons += [
-            f"slot moe_nofill needs {what}"
-            for module, what in (
-                ("flashinfer", "FlashInfer"),
-                ("cutlass", "CuTe DSL (nvidia-cutlass-dsl)"),
-            )
-            if not _has_module(module)
-        ]
     return reasons
-
-
-# Slot moe_nofill launches FlashInfer's per-token NVFP4 kernel through these names of
-# flashinfer/quantization/kernels/nvfp4_quantize.py (FlashInfer 0.7.4), read here from
-# the installed source without importing it; moe_nofill.config_reasons checks them again
-# at build, on the imported module, with the kernel getter's parameters
-FLASHINFER_NAMES = (
-    "_get_compiled_kernel_nvfp4_per_token",
-    "SF_LAYOUT_LINEAR",
-    "_env_flag_enabled",
-    "resolve_nvfp4_4over6",
-    "_per_token_cta_threads",
-    "get_device_sm_count",
-    "_MAX_THREADS_PER_BLOCK",
-)
-FLASHINFER_QUANTIZE = "quantization/kernels/nvfp4_quantize.py"
-
-
-def _top_level_names(path: Path) -> frozenset:
-    """The names a module defines, assigns or imports at its top level (ast)."""
-    names = set()
-    for node in ast.parse(path.read_text()).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names.update(t.id for t in targets if isinstance(t, ast.Name))
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update((a.asname or a.name).split(".")[0] for a in node.names)
-    return frozenset(names)
-
-
-def flashinfer_api_reasons(slots: frozenset = SLOTS) -> list[str]:
-    """The FlashInfer names slot moe_nofill launches through ([] when it is not
-    requested, or FlashInfer is absent, which ``toolchain_reasons`` names)."""
-    found = (
-        importlib.util.find_spec("flashinfer")
-        if "moe_nofill" in slots and _has_module("flashinfer")
-        else None
-    )
-    if found is None or found.origin is None:
-        return []
-    path = Path(found.origin).parent / FLASHINFER_QUANTIZE
-    provided = _top_level_names(path) if path.is_file() else frozenset()
-    return [
-        f"FlashInfer's {FLASHINFER_QUANTIZE} has no {name} (slot moe_nofill)"
-        for name in FLASHINFER_NAMES
-        if name not in provided
-    ]
 
 
 def draft_config_reasons(cfg, slots: frozenset = SLOTS) -> list[str]:
@@ -301,7 +237,6 @@ def _config_disable_reasons(cfg, hf_config) -> list[str]:
     reasons = (
         slot_reasons(SLOTS)
         + toolchain_reasons(SLOTS)
-        + flashinfer_api_reasons(SLOTS)
         + draft_config_reasons(cfg, SLOTS)
     )
     if cfg.quantization not in (None, "minimax_m3_nvfp4"):
