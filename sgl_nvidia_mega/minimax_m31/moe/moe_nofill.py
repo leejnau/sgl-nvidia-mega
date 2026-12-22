@@ -720,7 +720,7 @@ def forward(mlp, x: torch.Tensor, quant: PerTokenQuant):
         current_stream = torch.cuda.current_stream()
         mlp.alt_stream.wait_stream(current_stream)
         pre = None
-        if getattr(mlp, "router_quant_overlap", False):
+        if mlp.router_quant_overlap:
             from sglang.srt.models.minimax_m3 import is_in_tc_piecewise_cuda_graph
 
             if not is_in_tc_piecewise_cuda_graph():
